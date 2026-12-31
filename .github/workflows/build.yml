@@ -1,74 +1,64 @@
-name: Build APK
+name: Build APK (dari zip)
+
 on:
-  workflow_dispatch:
   push:
     branches: [main, master]
-
-env:
-  GODOT_VERSION: 4.4.1
+  workflow_dispatch:
 
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: proyek
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Ekstrak project dari zip
+      - name: Ekstrak zip proyek
+        working-directory: .
         run: |
-          Z=$(ls *Hoshi*.zip | head -n1)
-          echo "Zip: $Z"
-          mkdir -p work && unzip -q "$Z" -d work
-          P=$(dirname "$(find work -name project.godot | head -n1)")
-          echo "Project: $P"
-          echo "PROJ=$P" >> $GITHUB_ENV
+          ls -la
+          unzip -q kilat-android-repo.zip -d proyek
+          ls -la proyek
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Pasang Rust dan target Android
+        uses: dtolnay/rust-toolchain@stable
         with:
-          packages: ''
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Install SDK packages
-        run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "build-tools;35.0.1" "platforms;android-35" "cmdline-tools;latest" "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: proyek
 
-      - name: Install Godot + export templates
-        run: |
-          B=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
-          wget -q $B/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip -O g.zip
-          wget -q $B/Godot_v${GODOT_VERSION}-stable_export_templates.tpz -O t.zip
-          unzip -q g.zip && sudo mv Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
-          mkdir -p ~/.local/share/godot/export_templates
-          unzip -q t.zip -d tpl && mv tpl/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+      - name: Pasang cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
-      - name: Debug keystore + editor settings
-        run: |
-          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore $PWD/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
-          mkdir -p ~/.config/godot
-          {
-            echo '[gd_resource type="EditorSettings" format=3]'
-            echo '[resource]'
-            echo "export/android/java_sdk_path = \"$JAVA_HOME\""
-            echo "export/android/android_sdk_path = \"$ANDROID_HOME\""
-            echo "export/android/debug_keystore = \"$PWD/debug.keystore\""
-            echo 'export/android/debug_keystore_user = "androiddebugkey"'
-            echo 'export/android/debug_keystore_pass = "android"'
-          } > ~/.config/godot/editor_settings-4.4.tres
+      - name: Tes mesin Rust
+        run: cargo test --workspace
 
-      - name: Export APK
+      - name: Build library Rust untuk Android
         run: |
-          cd "$PROJ"
-          mkdir -p build
-          godot --headless --import || true
-          godot --headless --export-debug "Android" build/HoshiNoSato.apk
-          ls -la build
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o app/src/main/jniLibs build --release -p kilat-android
+          ls -R app/src/main/jniLibs
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK (debug)
+        run: gradle --no-daemon assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: HoshiNoSato-apk
-          path: ${{ env.PROJ }}/build/HoshiNoSato.apk
+          name: kilat-debug-apk
+          path: proyek/app/build/outputs/apk/debug/app-debug.apk
